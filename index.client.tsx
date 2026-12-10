@@ -86,32 +86,15 @@ function MenuRow({ label, colors, icon, danger, muted, chevron, disabled, highli
 }) {
   const [hover, setHover] = React.useState(false);
   const rowRef = React.useRef<any>(null);
-  const hoverInRef = React.useRef(onHoverIn);
-  hoverInRef.current = onHoverIn;
   const rowTop = () => {
     const node = rowRef.current;
     if (Platform.OS !== "web" || !node?.getBoundingClientRect) return 0;
     return node.getBoundingClientRect().top;
   };
-  React.useEffect(() => {
-    const node = rowRef.current;
-    if (Platform.OS !== "web" || !node?.addEventListener) return;
-    const enterHover = () => { setHover(true); if (hoverInRef.current) hoverInRef.current(rowTop()); };
-    const leaveHover = () => setHover(false);
-    node.addEventListener("pointerenter", enterHover);
-    node.addEventListener("pointerleave", leaveHover);
-    node.addEventListener("mouseenter", enterHover);
-    node.addEventListener("mouseleave", leaveHover);
-    return () => {
-      node.removeEventListener("pointerenter", enterHover);
-      node.removeEventListener("pointerleave", leaveHover);
-      node.removeEventListener("mouseenter", enterHover);
-      node.removeEventListener("mouseleave", leaveHover);
-    };
-  }, []);
   return <View ref={rowRef}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
       onPress={() => onPress(rowTop())}
+      onHoverIn={() => { setHover(true); onHoverIn?.(rowTop()); }} onHoverOut={() => setHover(false)}
       style={[s.menuItem, (hover || highlight === true) && { backgroundColor: colors.surface2 }]}>
       {icon ? <Icon name={icon} size={14} color={danger ? colors.statusDanger : colors.foregroundMuted} /> : null}
       <Text numberOfLines={1} style={{ flex: 1, fontSize: 13,
@@ -316,6 +299,10 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
   const flyoutMode = Platform.OS === "web" && !view.layout.compact;
   const flyoutFitsRight = !flyoutMode || menuPosition.left + 444 <= window.innerWidth;
   const openSheet = (next: "snooze" | "custom" | "labels" | "rename" | "archive", top: number) => {
+    // Re-hovering the row of the open sheet must not discard what the user typed in it.
+    if (next === sheet) return;
+    if (next === "rename") setEditValue(item.title ?? item.name);
+    if (next === "labels") setEditValue("");
     if (flyoutMode) setSheetTop(Math.max(8, Math.min(top, window.innerHeight - 300)));
     setSheet(next);
   };
@@ -358,11 +345,11 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
         finally { setMenuBusy(false); }
       }} />
     <MenuRow colors={colors} chevron highlight={sheet === "rename"} label="Rename workspace"
-      onHoverIn={flyoutMode ? top => { setEditValue(item.title ?? item.name); openSheet("rename", top); } : undefined}
-      onPress={top => { setEditValue(item.title ?? item.name); openSheet("rename", top); }} />
+      onHoverIn={flyoutMode ? top => openSheet("rename", top) : undefined}
+      onPress={top => openSheet("rename", top)} />
     <MenuRow colors={colors} chevron highlight={sheet === "labels"} label="Labels"
-      onHoverIn={flyoutMode ? top => { setEditValue(""); openSheet("labels", top); } : undefined}
-      onPress={top => { setEditValue(""); openSheet("labels", top); }} />
+      onHoverIn={flyoutMode ? top => openSheet("labels", top) : undefined}
+      onPress={top => openSheet("labels", top)} />
     <MenuDivider colors={colors} />
     <MenuRow colors={colors} chevron danger icon="Trash2" highlight={sheet === "archive"} label="Archive workspace"
       onHoverIn={flyoutMode ? top => openSheet("archive", top) : undefined}
