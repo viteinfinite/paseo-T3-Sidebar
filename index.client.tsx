@@ -433,8 +433,8 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
       onLongPress={() => { if (Platform.OS !== "web") { setMenuError(""); setSheet(null); setMenuOpen(true); } }}
       style={{ paddingHorizontal: 10, paddingVertical: compactRow ? 5 : 8 }}>
       <View style={s.line}>
-        <View style={[s.initials, { backgroundColor: compactRow ? colors.surface2 : badge.background }]}>
-          <Text style={{ fontSize: 9, fontWeight: "700", color: compactRow ? colors.foregroundMuted : badge.foreground }}>
+        <View style={[s.initials, { backgroundColor: badge.background }]}>
+          <Text style={{ fontSize: 9, fontWeight: "700", color: badge.foreground }}>
             {project.slice(0, 2).toUpperCase()}
           </Text>
         </View>
