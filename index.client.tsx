@@ -58,6 +58,51 @@ type Change = (reference: AgentRef, settled: boolean, title: string) => void;
 /** Clears settled and snoozed state so a chat returns to the inbox. */
 type Revive = (reference: AgentRef) => Promise<void>;
 
+/** Short span such as "now", "5m", "3h" or "2d"; empty for an invalid value. */
+function formatSpan(milliseconds: number, round: (value: number) => number): string {
+  if (!Number.isFinite(milliseconds)) return "";
+  if (milliseconds < 60e3) return "now";
+  const minutes = round(milliseconds / 60e3);
+  if (minutes < 60) return minutes + "m";
+  if (minutes < 1440) return round(minutes / 60) + "h";
+  return round(minutes / 1440) + "d";
+}
+
+/** Time since an ISO timestamp, rounded down. */
+const formatAge = (since: string) => formatSpan(Date.now() - Date.parse(since), Math.floor);
+
+/** Time until an ISO timestamp, rounded up. */
+const formatRemaining = (until: string) => formatSpan(Date.parse(until) - Date.now(), Math.ceil);
+
+/** The status rules shared by thread cards, subagent cells and shelf grouping. */
+function agentPhase(agent: Pick<PluginAgentSnapshot, "status" | "attentionReason">) {
+  const failed = agent.status === "error" || agent.attentionReason === "error";
+  return {
+    failed,
+    working: !failed && (agent.status === "running" || agent.status === "initializing"),
+    done: agent.status === "idle" && agent.attentionReason === "finished",
+  };
+}
+
+const providerBrand = (provider: string) => providerIcons[provider === "claude-code" ? "claude" : provider];
+
+const errorText = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
+
+/** Right-hand status of a thread or subagent: failed, working timer, done, attention dot, or age. */
+function StatusIndicator({ failed, working, done, attention, age, workingSince, colors }: {
+  failed: boolean; working: boolean; done: boolean; attention: boolean; age: string;
+  workingSince: string | null; colors: Colors;
+}) {
+  if (failed) return <Icon name="CircleX" size={14} color={colors.statusDanger} />;
+  if (working) return <WorkingTime since={workingSince} />;
+  if (done) return <View style={s.status}>
+    <Icon name="CircleCheck" size={14} color={colors.statusSuccess} />
+    <Text style={[s.statusLabel, { color: colors.statusSuccess }]}>Done</Text>
+  </View>;
+  if (attention) return <Icon name="CircleDot" size={12} color={colors.accent} />;
+  return <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text>;
+}
+
 const hoveredThread = { key: null as string | null, listeners: new Set<(key: string | null) => void>() };
 
 function setHoveredThread(key: string | null) {
@@ -127,10 +172,7 @@ function SubagentRow({ reference, view }: { reference: AgentRef; view: Props }) 
   if (!agent) return null;
   return <SubagentCell reference={reference} workspace={agent.workspace} view={view}
     title={agent.title || "Subagent"} provider={agent.provider} activity={agent.lastActivityAt}
-    working={agent.attentionReason !== "error" && (agent.status === "running" || agent.status === "initializing")}
-    failed={agent.status === "error" || agent.attentionReason === "error"}
-    done={agent.status === "idle" && agent.attentionReason === "finished"}
-    attention={agent.requiresAttention} />;
+    {...agentPhase(agent)} attention={agent.requiresAttention} />;
 }
 
 /** A compact, indented cell for one child agent in the unfolded subagent list. */
@@ -142,10 +184,8 @@ function SubagentCell({ reference, workspace, view, title, provider, activity, w
   const item = useWorkspace(workspace);
   const [hover, setHover] = React.useState(false);
   const selected = view.active.agent?.key === reference.key;
-  const brand = providerIcons[provider === "claude-code" ? "claude" : provider];
-  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(activity)) / 60000));
-  const age = !Number.isFinite(minutes) ? "" : minutes < 1 ? "now" : minutes < 60 ? minutes + "m" :
-    minutes < 1440 ? Math.floor(minutes / 60) + "h" : Math.floor(minutes / 1440) + "d";
+  const brand = providerBrand(provider);
+  const age = formatAge(activity);
   const status = failed ? "Failed" : working ? "Working" : done ? "Done" : attention ? "Needs attention" : age;
   return <Pressable accessibilityRole="button" accessibilityLabel={[title, provider, status].join(", ")}
     accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(reference)}
@@ -156,14 +196,8 @@ function SubagentCell({ reference, workspace, view, title, provider, activity, w
     <View accessibilityRole="image" accessibilityLabel={provider}>
       <Icon icon={brand ?? "Bot"} size={13} color={colors.foregroundMuted} />
     </View>
-    {failed ? <Icon name="CircleX" size={14} color={colors.statusDanger} /> :
-      working ? <WorkingTime since={item?.status === "running" ? item.statusEnteredAt : null} /> :
-      done ? <View style={s.status}>
-        <Icon name="CircleCheck" size={14} color={colors.statusSuccess} />
-        <Text style={[s.statusLabel, { color: colors.statusSuccess }]}>Done</Text>
-      </View> :
-      attention ? <Icon name="CircleDot" size={12} color={colors.accent} /> :
-      <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text>}
+    <StatusIndicator failed={failed} working={working} done={done} attention={attention} age={age}
+      workingSince={item?.status === "running" ? item.statusEnteredAt : null} colors={colors} />
   </Pressable>;
 }
 
@@ -190,8 +224,7 @@ function ThreadRow({ reference, shelf, pending, change, revive, notify, view }: 
 }) {
   const agent = useAgent(reference);
   if (!agent) return null;
-  const failed = agent.status === "error" || agent.attentionReason === "error";
-  const done = agent.status === "idle" && agent.attentionReason === "finished";
+  const { failed, done } = agentPhase(agent);
   const snoozeStored = agent.metadata?.[snoozedUntilKey];
   return <ThreadCard reference={reference} workspace={agent.workspace} shelf={shelf} pending={pending}
     change={change} revive={revive} notify={notify} view={view} title={agent.title || "Untitled thread"} provider={agent.provider}
@@ -270,15 +303,10 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
   const snoozed = shelf === "snoozed";
   const compactRow = settled || snoozed;
   const card = !compactRow && (working || done);
-  const brand = providerIcons[provider === "claude-code" ? "claude" : provider];
-  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(activity)) / 60000));
-  const age = !Number.isFinite(minutes) ? "" : minutes < 1 ? "now" : minutes < 60 ? minutes + "m" :
-    minutes < 1440 ? Math.floor(minutes / 60) + "h" : Math.floor(minutes / 1440) + "d";
+  const brand = providerBrand(provider);
+  const age = formatAge(activity);
   const status = settled ? "Settled" : snoozed ? "Snoozed" : failed ? "Failed" : working ? "Working" : done ? "Done" : attention ? "Needs attention" : age;
-  const snoozeRemaining = snoozedUntil == null ? 0 : Math.max(0, Date.parse(snoozedUntil) - Date.now());
-  const snoozeLabel = snoozeRemaining < 60e3 ? "now" : snoozeRemaining < 3600e3 ?
-    Math.ceil(snoozeRemaining / 60e3) + "m" : snoozeRemaining < 86400e3 ?
-    Math.ceil(snoozeRemaining / 3600e3) + "h" : Math.ceil(snoozeRemaining / 86400e3) + "d";
+  const snoozeLabel = snoozedUntil == null ? "" : formatRemaining(snoozedUntil);
   const project = item.projectDisplayName;
   const badge = projectBadgeColors(project);
   const host = hosts.find(entry => entry.serverId === reference.hostId)?.label ?? item.name;
@@ -298,7 +326,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
   const applySnooze = async (until: string | null) => {
     setMenuBusy(true); setMenuError("");
     try { await paseo.agents.ref(reference).setMetadata({ [snoozedUntilKey]: until }); closeMenu(); }
-    catch (cause) { setMenuError(cause instanceof Error ? cause.message : String(cause)); }
+    catch (cause) { setMenuError(errorText(cause)); }
     finally { setMenuBusy(false); }
   };
   const errorNode = !!menuError && <Text accessibilityRole="alert" style={[s.message, { color: colors.statusDanger }]}>{menuError}</Text>;
@@ -308,7 +336,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
       onPress={async () => {
         setMenuBusy(true); setMenuError("");
         try { await paseo.workspaces.ref(workspace).setPinned(!item.pinnedAt); closeMenu(); }
-        catch (cause) { setMenuError(cause instanceof Error ? cause.message : String(cause)); }
+        catch (cause) { setMenuError(errorText(cause)); }
         finally { setMenuBusy(false); }
       }} />
     <MenuRow colors={colors} disabled={pending || menuBusy} onHoverIn={flyoutMode ? clearSheet : undefined}
@@ -328,7 +356,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
       onPress={async () => {
         setMenuBusy(true); setMenuError("");
         try { await copyText(item.directory); closeMenu(); }
-        catch (cause) { setMenuError(cause instanceof Error ? cause.message : String(cause)); }
+        catch (cause) { setMenuError(errorText(cause)); }
         finally { setMenuBusy(false); }
       }} />
     <MenuRow colors={colors} chevron highlight={sheet === "rename"} label="Rename workspace"
@@ -375,7 +403,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
       onPress={async () => {
         setMenuBusy(true); setMenuError("");
         try { await paseo.workspaces.ref(workspace).setLabel(label, { assigned: false }); }
-        catch (cause) { setMenuError(cause instanceof Error ? cause.message : String(cause)); }
+        catch (cause) { setMenuError(errorText(cause)); }
         finally { setMenuBusy(false); }
       }} />)}
     <TextInput accessibilityLabel="New label" placeholder="Add label" placeholderTextColor={colors.foregroundMuted}
@@ -384,7 +412,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
       onPress={async () => {
         setMenuBusy(true); setMenuError("");
         try { await paseo.workspaces.ref(workspace).setLabel(editValue.trim(), { assigned: true }); setEditValue(""); }
-        catch (cause) { setMenuError(cause instanceof Error ? cause.message : String(cause)); }
+        catch (cause) { setMenuError(errorText(cause)); }
         finally { setMenuBusy(false); }
       }} />
   </>;
@@ -396,7 +424,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
       onPress={async () => {
         setMenuBusy(true); setMenuError("");
         try { await paseo.workspaces.ref(workspace).setTitle(editValue.trim()); closeMenu(); }
-        catch (cause) { setMenuError(cause instanceof Error ? cause.message : String(cause)); }
+        catch (cause) { setMenuError(errorText(cause)); }
         finally { setMenuBusy(false); }
       }} />
   </>;
@@ -406,7 +434,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
       onPress={async () => {
         setMenuBusy(true); setMenuError("");
         try { await paseo.workspaces.ref(workspace).archive(); closeMenu(); }
-        catch (cause) { setMenuError(cause instanceof Error ? cause.message : String(cause)); }
+        catch (cause) { setMenuError(errorText(cause)); }
         finally { setMenuBusy(false); }
       }} />
   </>;
@@ -431,16 +459,9 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
           <Text numberOfLines={1} style={[s.small, { color: colors.foregroundMuted }]}>{project}</Text>
         </View> : <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>{project}</Text>}
         <View style={{ marginRight: hover || Platform.OS !== "web" ? 56 : 0 }}>
-          {settled ? <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text> :
-            snoozed ? <Text style={[s.small, { color: colors.foregroundMuted }]}>{snoozeLabel}</Text> :
-            failed ? <Icon name="CircleX" size={14} color={colors.statusDanger} /> :
-            working ? <WorkingTime since={item.status === "running" ? item.statusEnteredAt : null} /> :
-            done ? <View style={s.status}>
-              <Icon name="CircleCheck" size={14} color={colors.statusSuccess} />
-              <Text style={[s.statusLabel, { color: colors.statusSuccess }]}>Done</Text>
-            </View> :
-            attention ? <Icon name="CircleDot" size={12} color={colors.accent} /> :
-            <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text>}
+          {compactRow ? <Text style={[s.small, { color: colors.foregroundMuted }]}>{settled ? age : snoozeLabel}</Text> :
+            <StatusIndicator failed={failed} working={working} done={done} attention={attention} age={age}
+              workingSince={item.status === "running" ? item.statusEnteredAt : null} colors={colors} />}
         </View>
       </View>
       {!compactRow && <>
@@ -488,7 +509,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
           try { await paseo.workspaces.ref(workspace).setPinned(!item.pinnedAt); }
           catch (cause) {
             notify("Could not " + (item.pinnedAt ? "unpin " : "pin ") + title + ". " +
-              (cause instanceof Error ? cause.message : String(cause)));
+              errorText(cause));
           }
           finally { setPinBusy(false); }
         }}
@@ -504,7 +525,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
           setSnoozeBusy(true);
           try { await paseo.agents.ref(reference).setMetadata({ [snoozedUntilKey]: null }); }
           catch (cause) {
-            notify("Could not wake " + title + ". " + (cause instanceof Error ? cause.message : String(cause)));
+            notify("Could not wake " + title + ". " + errorText(cause));
           }
           finally { setSnoozeBusy(false); }
         }}
@@ -525,7 +546,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
           {task.description ?? task.command ?? task.kind}
         </Text>
         <Text style={[s.small, { color: colors.foregroundMuted }]}>
-          {Math.max(0, Math.floor((Date.now() - Date.parse(task.startedAt)) / 60000)) + "m"}
+          {formatAge(task.startedAt)}
         </Text>
       </Pressable>)}
       {backgroundCount > 0 && backgroundItems.length === 0 && <Pressable accessibilityRole="button"
@@ -620,7 +641,7 @@ function Inbox(view: Props) {
     try {
       await paseo.agents.ref(reference).setMetadata({ [settledKey]: null, [settledAtKey]: null, [snoozedUntilKey]: null });
     } catch (cause) {
-      setError("Could not return a chat to the inbox. " + (cause instanceof Error ? cause.message : String(cause)));
+      setError("Could not return a chat to the inbox. " + errorText(cause));
     } finally {
       locks.current.delete(reference.key);
     }
@@ -706,7 +727,7 @@ function Inbox(view: Props) {
       if (isSettled(agent.ref.key, agent.metadata?.[settledKey])) {
         return "settled";
       }
-      if (agent.attentionReason !== "error" && (agent.status === "running" || agent.status === "initializing")) return "working";
+      if (agentPhase(agent).working) return "working";
       return "inbox:" + (projectByWorkspace.get(agent.workspace.key) ?? "");
     },
   });
@@ -737,7 +758,7 @@ function Inbox(view: Props) {
       });
     } catch (cause) {
       setError("Could not " + (settled ? "settle " : "restore ") + title + ". " +
-        (cause instanceof Error ? cause.message : String(cause)));
+        errorText(cause));
     } finally {
       locks.current.delete(agent.key);
       setPending(previous => {
