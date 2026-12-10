@@ -80,7 +80,7 @@ function agentPhase(agent: Pick<PluginAgentSnapshot, "status" | "attentionReason
   return {
     failed,
     working: !failed && (agent.status === "running" || agent.status === "initializing"),
-    done: agent.status === "idle" && agent.attentionReason === "finished",
+    done: (agent.status === "idle" && agent.attentionReason === "finished") || agent.status === "closed",
   };
 }
 
@@ -458,7 +458,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
   const subagents = useAgents({
     // Only agents in the parent's own workspace count as subagents; a thread started in another
     // project keeps its own top-level cell.
-    where: (agent) => agent.status !== "closed" && agent.workspace.key === workspace.key &&
+    where: (agent) => agent.workspace.key === workspace.key &&
       (agent.parentAgent?.key === reference.key ||
         agent.labels?.["paseo.parent-agent-id"] === reference.id),
   });
@@ -741,7 +741,6 @@ function Inbox(view: Props) {
   // A subagent shown under its parent's Bot chip is not listed again in the shelves. Same rule as the
   // chip: the parent must be listed and in the same workspace.
   const underParent = (agent: PluginAgentSnapshot) => {
-    if (agent.status === "closed") return false;
     const parent = agent.parentAgent?.key ?? agent.labels?.["paseo.parent-agent-id"] ?? "";
     return listedWorkspace.get(parent) === agent.workspace.key;
   };
