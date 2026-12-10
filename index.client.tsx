@@ -4,7 +4,7 @@ import {
   useAgent, useAgents, useComposers, useHosts, usePaseo, useProject, useProjects, useWorkspace, useWorkspaces,
   type AgentRef, type PluginClientContext, type PluginSidebarViewProps, type ProjectRef, type WorkspaceRef,
 } from "@getpaseo/plugin/client";
-import type { PluginAgentSnapshot } from "@getpaseo/plugin";
+import type { PluginAgentSnapshot, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { Icon, copyText } from "@getpaseo/plugin/client/ui";
 import {
   closeSidebar, dockNavigation, elementTop, navigateHistory, onCardPointer, openAddProject, openNewChat, viewportSize,
@@ -253,100 +253,47 @@ const ThreadRow = React.memo(function ThreadRow({ reference, shelf, pending, cha
     backgroundCount={agent.backgroundWork?.count ?? 0} />;
 });
 
-function ThreadCard({ reference, workspace, shelf, pending, change, revive, notify, view, title, provider, activity,
-  failed, done, attention, snoozedUntil, backgroundCount }: {
-  reference: AgentRef; workspace: WorkspaceRef; shelf: Shelf; pending: boolean; change: Change; revive: Revive;
-  notify: (message: string) => void; view: Props;
-  title: string; provider: string; activity: string; failed: boolean; done: boolean; attention: boolean;
-  snoozedUntil: string | null; backgroundCount: number;
+/** Menu panel width; must match s.menuPanel. */
+const menuWidth = 216;
+/** A flyout sheet opens this far to the side of the main menu: one panel width plus a gap. */
+const flyoutOffset = menuWidth + 6;
+const viewportMargin = 8;
+/** Tallest the main menu and a sheet get, used to keep them on screen. */
+const menuMaxHeight = 340;
+const sheetMaxHeight = 300;
+
+/**
+ * The chat context menu. Mounted only while open, so its sheets are not built for every row. On wide web
+ * layouts sheets fly out beside the menu; elsewhere they replace it.
+ */
+function ThreadMenu({ reference, workspace, item, title, settled, snoozed, pending, change, anchor, compact, colors, onClose }: {
+  reference: AgentRef; workspace: WorkspaceRef; item: PluginWorkspaceSnapshot; title: string;
+  settled: boolean; snoozed: boolean; pending: boolean; change: Change; anchor: { x: number; y: number };
+  compact: boolean; colors: Colors; onClose: () => void;
 }) {
-  const item = useWorkspace(workspace);
-  const hosts = useHosts();
-  const [hover, setHover] = React.useState(false);
-  React.useEffect(() => {
-    const listener = (key: string | null) => setHover(key === reference.key);
-    hoveredThread.listeners.add(listener);
-    listener(hoveredThread.key);
-    return () => { hoveredThread.listeners.delete(listener); };
-  }, [reference.key]);
-  const [menuOpen, setMenuOpen] = React.useState(false);
-  const [menuPosition, setMenuPosition] = React.useState({ left: 8, top: 8 });
-  const cardRef = React.useRef<any>(null);
+  const paseo = usePaseo();
   const [menuError, setMenuError] = React.useState("");
   const [sheet, setSheet] = React.useState<"snooze" | "custom" | "labels" | "rename" | "archive" | null>(null);
-  const [sheetTop, setSheetTop] = React.useState(8);
+  const [sheetTop, setSheetTop] = React.useState(viewportMargin);
   const [editValue, setEditValue] = React.useState("");
   const [menuBusy, setMenuBusy] = React.useState(false);
-  const [pinBusy, setPinBusy] = React.useState(false);
-  const [snoozeBusy, setSnoozeBusy] = React.useState(false);
-  const [subagentsOpen, setSubagentsOpen] = React.useState(false);
-  const [actionHover, setActionHover] = React.useState(false);
-  const subagents = useAgents({
-    // Only agents in the parent's own workspace count as subagents; a thread started in another
-    // project keeps its own top-level cell.
-    where: (agent) => agent.status !== "closed" && agent.workspace.key === workspace.key &&
-      (agent.parentAgent?.key === reference.key ||
-        agent.labels?.["paseo.parent-agent-id"] === reference.id),
-  });
-  const paseo = usePaseo();
-  const hasItem = item != null;
-  // The card view only exists once its workspace has loaded, so rebind when it appears.
-  React.useEffect(() => onCardPointer(cardRef.current, {
-    contextMenu: ({ x, y }) => {
-      const viewport = viewportSize();
-      setMenuPosition({
-        left: Math.max(8, Math.min(x, viewport.width - 224)),
-        top: Math.max(8, Math.min(y, viewport.height - 340)),
-      });
-      setMenuError("");
-      setSheet(null);
-      setMenuOpen(true);
-    },
-    enter: () => setHoveredThread(reference.key),
-    leave: () => { if (hoveredThread.key === reference.key) setHoveredThread(null); },
-  }), [hasItem, reference.key]);
-  const [backgroundItems, setBackgroundItems] = React.useState<readonly {
-    id: string; kind: string; description: string | null; command?: string; startedAt: string;
-  }[]>([]);
-  // The chip count comes from the snapshot; the item list is only read while the panel is unfolded.
-  const watchBackground = subagentsOpen && backgroundCount > 0;
-  React.useEffect(() => {
-    if (!watchBackground) {
-      setBackgroundItems([]);
-      return;
-    }
-    return paseo.agents.ref(reference).backgroundWork.subscribe(setBackgroundItems, { onError: () => {} });
-  }, [watchBackground, reference, paseo]);
-  // Snoozed rows count down; memoized rows would otherwise only refresh on agent updates.
-  useNow(shelf === "snoozed" ? 30000 : null);
-  if (!item) return null;
-  const { colors } = view.theme;
-  const selected = view.active.agent?.key === reference.key;
-  const working = shelf === "working";
-  const settled = shelf === "settled";
-  const snoozed = shelf === "snoozed";
-  const compactRow = settled || snoozed;
-  const card = !compactRow && (working || done);
-  const brand = providerBrand(provider);
-  const age = formatAge(activity);
-  const status = settled ? "Settled" : snoozed ? "Snoozed" : failed ? "Failed" : working ? "Working" : done ? "Done" : attention ? "Needs attention" : age;
-  const snoozeLabel = snoozedUntil == null ? "" : formatRemaining(snoozedUntil);
-  const project = item.projectDisplayName;
-  const badge = projectBadgeColors(project);
-  const host = hosts.find(entry => entry.serverId === reference.hostId)?.label ?? item.name;
-  const action = snoozed ? "Wake" : settled ? "Restore" : "Settle";
-  const flyoutMode = Platform.OS === "web" && !view.layout.compact;
-  const flyoutFitsRight = menuPosition.left + 444 <= viewportSize().width;
+  const flyoutMode = Platform.OS === "web" && !compact;
+  const viewport = viewportSize();
+  const menuPosition = {
+    left: Math.max(viewportMargin, Math.min(anchor.x, viewport.width - menuWidth - viewportMargin)),
+    top: Math.max(viewportMargin, Math.min(anchor.y, viewport.height - menuMaxHeight)),
+  };
+  const flyoutFitsRight = menuPosition.left + 2 * flyoutOffset <= viewport.width;
   const openSheet = (next: "snooze" | "custom" | "labels" | "rename" | "archive", top: number) => {
     // Re-hovering the row of the open sheet must not discard what the user typed in it.
     if (next === sheet) return;
     if (next === "rename") setEditValue(item.title ?? item.name);
     if (next === "labels") setEditValue("");
-    if (flyoutMode) setSheetTop(Math.max(8, Math.min(top, viewportSize().height - 300)));
+    if (flyoutMode) setSheetTop(Math.max(viewportMargin, Math.min(top, viewport.height - sheetMaxHeight)));
     setSheet(next);
   };
   const clearSheet = () => setSheet(null);
-  const closeMenu = () => { setMenuOpen(false); setSheet(null); setMenuError(""); };
+  const closeMenu = onClose;
   const applySnooze = async (until: string | null) => {
     setMenuBusy(true); setMenuError("");
     try { await paseo.agents.ref(reference).setMetadata({ [snoozedUntilKey]: until }); closeMenu(); }
@@ -464,12 +411,101 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
   </>;
   const sheetNode = sheet === "snooze" ? snoozeSheet : sheet === "custom" ? customSheet
     : sheet === "labels" ? labelsSheet : sheet === "rename" ? renameSheet : archiveSheet;
+  return <Modal transparent visible animationType="fade" onRequestClose={closeMenu}>
+    <View style={s.menuBackdrop}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Close chat menu" onPress={closeMenu} style={s.menuDismiss} />
+      <View accessibilityViewIsModal
+        style={[s.menuPanel, { backgroundColor: colors.surface1, borderColor: colors.border },
+          flyoutMode ? { position: "absolute", left: menuPosition.left, top: menuPosition.top } : { alignSelf: "center" }]}>
+        {flyoutMode || !sheet ? mainMenu : sheetNode}
+        {(!flyoutMode || !sheet) && errorNode}
+        {!flyoutMode && <MenuRow colors={colors} muted label="Cancel" onPress={closeMenu} />}
+      </View>
+      {flyoutMode && sheet && <View
+        style={[s.menuPanel, { backgroundColor: colors.surface1, borderColor: colors.border },
+          { position: "absolute", top: sheetTop,
+            left: flyoutFitsRight ? menuPosition.left + flyoutOffset : Math.max(viewportMargin, menuPosition.left - flyoutOffset) }]}>
+        {sheetNode}
+        {errorNode}
+      </View>}
+    </View>
+  </Modal>;
+}
+
+function ThreadCard({ reference, workspace, shelf, pending, change, revive, notify, view, title, provider, activity,
+  failed, done, attention, snoozedUntil, backgroundCount }: {
+  reference: AgentRef; workspace: WorkspaceRef; shelf: Shelf; pending: boolean; change: Change; revive: Revive;
+  notify: (message: string) => void; view: Props;
+  title: string; provider: string; activity: string; failed: boolean; done: boolean; attention: boolean;
+  snoozedUntil: string | null; backgroundCount: number;
+}) {
+  const item = useWorkspace(workspace);
+  const hosts = useHosts();
+  const [hover, setHover] = React.useState(false);
+  React.useEffect(() => {
+    const listener = (key: string | null) => setHover(key === reference.key);
+    hoveredThread.listeners.add(listener);
+    listener(hoveredThread.key);
+    return () => { hoveredThread.listeners.delete(listener); };
+  }, [reference.key]);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [menuAnchor, setMenuAnchor] = React.useState({ x: 0, y: 0 });
+  const cardRef = React.useRef<any>(null);
+  const [pinBusy, setPinBusy] = React.useState(false);
+  const [snoozeBusy, setSnoozeBusy] = React.useState(false);
+  const [subagentsOpen, setSubagentsOpen] = React.useState(false);
+  const [actionHover, setActionHover] = React.useState(false);
+  const subagents = useAgents({
+    // Only agents in the parent's own workspace count as subagents; a thread started in another
+    // project keeps its own top-level cell.
+    where: (agent) => agent.status !== "closed" && agent.workspace.key === workspace.key &&
+      (agent.parentAgent?.key === reference.key ||
+        agent.labels?.["paseo.parent-agent-id"] === reference.id),
+  });
+  const paseo = usePaseo();
+  const hasItem = item != null;
+  // The card view only exists once its workspace has loaded, so rebind when it appears.
+  React.useEffect(() => onCardPointer(cardRef.current, {
+    contextMenu: position => { setMenuAnchor(position); setMenuOpen(true); },
+    enter: () => setHoveredThread(reference.key),
+    leave: () => { if (hoveredThread.key === reference.key) setHoveredThread(null); },
+  }), [hasItem, reference.key]);
+  const [backgroundItems, setBackgroundItems] = React.useState<readonly {
+    id: string; kind: string; description: string | null; command?: string; startedAt: string;
+  }[]>([]);
+  // The chip count comes from the snapshot; the item list is only read while the panel is unfolded.
+  const watchBackground = subagentsOpen && backgroundCount > 0;
+  React.useEffect(() => {
+    if (!watchBackground) {
+      setBackgroundItems([]);
+      return;
+    }
+    return paseo.agents.ref(reference).backgroundWork.subscribe(setBackgroundItems, { onError: () => {} });
+  }, [watchBackground, reference, paseo]);
+  // Snoozed rows count down; memoized rows would otherwise only refresh on agent updates.
+  useNow(shelf === "snoozed" ? 30000 : null);
+  if (!item) return null;
+  const { colors } = view.theme;
+  const selected = view.active.agent?.key === reference.key;
+  const working = shelf === "working";
+  const settled = shelf === "settled";
+  const snoozed = shelf === "snoozed";
+  const compactRow = settled || snoozed;
+  const card = !compactRow && (working || done);
+  const brand = providerBrand(provider);
+  const age = formatAge(activity);
+  const status = settled ? "Settled" : snoozed ? "Snoozed" : failed ? "Failed" : working ? "Working" : done ? "Done" : attention ? "Needs attention" : age;
+  const snoozeLabel = snoozedUntil == null ? "" : formatRemaining(snoozedUntil);
+  const project = item.projectDisplayName;
+  const badge = projectBadgeColors(project);
+  const host = hosts.find(entry => entry.serverId === reference.hostId)?.label ?? item.name;
+  const action = snoozed ? "Wake" : settled ? "Restore" : "Settle";
   return <>
   {compactRow && <DraftReviver reference={reference} revive={revive} />}
   <View ref={cardRef} style={[s.card, { backgroundColor: selected || hover ? colors.surface2 : colors.surface0 }]}>
     <Pressable accessibilityRole="button" accessibilityLabel={[title, project, provider, status].join(", ")}
       accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(reference)}
-      onLongPress={() => { if (Platform.OS !== "web") { setMenuError(""); setSheet(null); setMenuOpen(true); } }}
+      onLongPress={() => { if (Platform.OS !== "web") setMenuOpen(true); }}
       style={{ paddingHorizontal: 10, paddingVertical: compactRow ? 5 : 8 }}>
       <View style={s.line}>
         <View style={[s.initials, { backgroundColor: badge.background }]}>
@@ -507,25 +543,9 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
         </View>
       </>}
     </Pressable>
-    <Modal transparent visible={menuOpen} animationType="fade" onRequestClose={closeMenu}>
-      <View style={s.menuBackdrop}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close chat menu" onPress={closeMenu} style={s.menuDismiss} />
-        <View accessibilityViewIsModal
-          style={[s.menuPanel, { backgroundColor: colors.surface1, borderColor: colors.border },
-            flyoutMode ? { position: "absolute", left: menuPosition.left, top: menuPosition.top } : { alignSelf: "center" }]}>
-          {flyoutMode || !sheet ? mainMenu : sheetNode}
-          {(!flyoutMode || !sheet) && errorNode}
-          {!flyoutMode && <MenuRow colors={colors} muted label="Cancel" onPress={closeMenu} />}
-        </View>
-        {flyoutMode && sheet && <View
-          style={[s.menuPanel, { backgroundColor: colors.surface1, borderColor: colors.border },
-            { position: "absolute", top: sheetTop,
-              left: flyoutFitsRight ? menuPosition.left + 222 : Math.max(8, menuPosition.left - 222) }]}>
-          {sheetNode}
-          {errorNode}
-        </View>}
-      </View>
-    </Modal>
+    {menuOpen && <ThreadMenu reference={reference} workspace={workspace} item={item} title={title}
+      settled={settled} snoozed={snoozed} pending={pending} change={change} anchor={menuAnchor}
+      compact={view.layout.compact} colors={colors} onClose={() => setMenuOpen(false)} />}
     {(hover || Platform.OS !== "web") && <>
       <Pressable accessibilityRole="button" accessibilityLabel={(item.pinnedAt ? "Unpin " : "Pin ") + title}
         disabled={pinBusy} onPress={async () => {
