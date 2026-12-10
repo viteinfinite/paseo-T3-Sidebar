@@ -111,13 +111,33 @@ function setHoveredThread(key: string | null) {
   for (const listener of hoveredThread.listeners) listener(key);
 }
 
+/** One interval per period shared by every subscriber, instead of one timer per row. */
+const clocks = new Map<number, { timer: ReturnType<typeof setInterval>; listeners: Set<() => void> }>();
+
+function subscribeClock(period: number, listener: () => void) {
+  let clock = clocks.get(period);
+  if (!clock) {
+    const listeners = new Set<() => void>();
+    clock = { listeners, timer: setInterval(() => { for (const notify of listeners) notify(); }, period) };
+    clocks.set(period, clock);
+  }
+  clock.listeners.add(listener);
+  return () => {
+    clock.listeners.delete(listener);
+    if (clock.listeners.size === 0) { clearInterval(clock.timer); clocks.delete(period); }
+  };
+}
+
+/** The current time, refreshed every `period` ms; pass null to stop ticking. */
+function useNow(period: number | null) {
+  const [now, setNow] = React.useState(Date.now);
+  React.useEffect(() => period == null ? undefined : subscribeClock(period, () => setNow(Date.now())), [period]);
+  return now;
+}
+
 function WorkingTime({ since }: { since: string | null }) {
   const [mounted] = React.useState(Date.now);
-  const [now, setNow] = React.useState(Date.now);
-  React.useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(1000);
   const start = Date.parse(since ?? "");
   const seconds = Math.max(0, Math.floor((now - (Number.isFinite(start) ? start : mounted)) / 1000));
   const duration = seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
@@ -218,7 +238,7 @@ function DraftReviver({ reference, revive }: { reference: AgentRef; revive: Revi
   return null;
 }
 
-function ThreadRow({ reference, shelf, pending, change, revive, notify, view }: {
+const ThreadRow = React.memo(function ThreadRow({ reference, shelf, pending, change, revive, notify, view }: {
   reference: AgentRef; shelf: Shelf; pending: boolean; change: Change; revive: Revive;
   notify: (message: string) => void; view: Props;
 }) {
@@ -231,7 +251,7 @@ function ThreadRow({ reference, shelf, pending, change, revive, notify, view }: 
     activity={agent.lastActivityAt} failed={failed} done={done} attention={agent.requiresAttention && !done}
     snoozedUntil={typeof snoozeStored === "string" ? snoozeStored : null}
     backgroundCount={agent.backgroundWork?.count ?? 0} />;
-}
+});
 
 function ThreadCard({ reference, workspace, shelf, pending, change, revive, notify, view, title, provider, activity,
   failed, done, attention, snoozedUntil, backgroundCount }: {
@@ -288,13 +308,17 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
   const [backgroundItems, setBackgroundItems] = React.useState<readonly {
     id: string; kind: string; description: string | null; command?: string; startedAt: string;
   }[]>([]);
+  // The chip count comes from the snapshot; the item list is only read while the panel is unfolded.
+  const watchBackground = subagentsOpen && backgroundCount > 0;
   React.useEffect(() => {
-    if (backgroundCount === 0) {
+    if (!watchBackground) {
       setBackgroundItems([]);
       return;
     }
     return paseo.agents.ref(reference).backgroundWork.subscribe(setBackgroundItems, { onError: () => {} });
-  }, [backgroundCount > 0, reference, paseo]);
+  }, [watchBackground, reference, paseo]);
+  // Snoozed rows count down; memoized rows would otherwise only refresh on agent updates.
+  useNow(shelf === "snoozed" ? 30000 : null);
   if (!item) return null;
   const { colors } = view.theme;
   const selected = view.active.agent?.key === reference.key;
@@ -625,11 +649,8 @@ function Inbox(view: Props) {
   const [workingOpen, setWorkingOpen] = React.useState(true);
   const [settledOpen, setSettledOpen] = React.useState(true);
   const [snoozedOpen, setSnoozedOpen] = React.useState(false);
-  const [, setSnoozeTick] = React.useState(0);
-  React.useEffect(() => {
-    const timer = setInterval(() => setSnoozeTick(value => value + 1), 30000);
-    return () => clearInterval(timer);
-  }, []);
+  // Re-evaluates shelf grouping so expired snoozes move back to the inbox.
+  useNow(30000);
   const [error, setError] = React.useState("");
   const [pending, setPending] = React.useState<ReadonlyMap<string, boolean>>(new Map());
   const locks = React.useRef(new Set<string>());
@@ -747,7 +768,7 @@ function Inbox(view: Props) {
     else setError("Enable New workspace in Settings > Sidebar to open the home screen.");
   }
 
-  const change: Change = async (agent, settled, title) => {
+  const change: Change = React.useCallback(async (agent, settled, title) => {
     if (locks.current.has(agent.key)) return;
     locks.current.add(agent.key);
     setPending(previous => new Map(previous).set(agent.key, settled));
@@ -767,7 +788,7 @@ function Inbox(view: Props) {
         return next;
       });
     }
-  };
+  }, [paseo]);
 
   const workingCount = shelves.find(group => group.key === "working")?.items.length ?? 0;
   const settledChats = shelves.find(group => group.key === "settled")?.items ?? [];
