@@ -6,7 +6,9 @@ import {
 } from "@getpaseo/plugin/client";
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import { Icon, copyText } from "@getpaseo/plugin/client/ui";
-import { dockNavigation, openAddProject, openNewChat, closeSidebar, navigateHistory } from "./client/web";
+import {
+  closeSidebar, dockNavigation, elementTop, navigateHistory, onCardPointer, openAddProject, openNewChat, viewportSize,
+} from "./client/web";
 import { projectBadgeColors } from "./client/project-color";
 import { pinFilled } from "./client/pin-icon";
 import { paseoLogo } from "./client/paseo-logo";
@@ -86,11 +88,7 @@ function MenuRow({ label, colors, icon, danger, muted, chevron, disabled, highli
 }) {
   const [hover, setHover] = React.useState(false);
   const rowRef = React.useRef<any>(null);
-  const rowTop = () => {
-    const node = rowRef.current;
-    if (Platform.OS !== "web" || !node?.getBoundingClientRect) return 0;
-    return node.getBoundingClientRect().top;
-  };
+  const rowTop = () => elementTop(rowRef.current);
   return <View ref={rowRef}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
       onPress={() => onPress(rowTop())}
@@ -238,33 +236,22 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
         agent.labels?.["paseo.parent-agent-id"] === reference.id),
   });
   const paseo = usePaseo();
-  React.useEffect(() => {
-    const node = cardRef.current;
-    if (Platform.OS !== "web" || !node?.addEventListener) return;
-    const openMenu = (event: MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
+  const hasItem = item != null;
+  // The card view only exists once its workspace has loaded, so rebind when it appears.
+  React.useEffect(() => onCardPointer(cardRef.current, {
+    contextMenu: ({ x, y }) => {
+      const viewport = viewportSize();
       setMenuPosition({
-        left: Math.max(8, Math.min(event.clientX, window.innerWidth - 224)),
-        top: Math.max(8, Math.min(event.clientY, window.innerHeight - 340)),
+        left: Math.max(8, Math.min(x, viewport.width - 224)),
+        top: Math.max(8, Math.min(y, viewport.height - 340)),
       });
       setMenuError("");
       setSheet(null);
       setMenuOpen(true);
-    };
-    const enterHover = () => setHoveredThread(reference.key);
-    const leaveHover = () => {
-      if (hoveredThread.key === reference.key) setHoveredThread(null);
-    };
-    node.addEventListener("contextmenu", openMenu);
-    node.addEventListener("pointerenter", enterHover);
-    node.addEventListener("pointerleave", leaveHover);
-    return () => {
-      node.removeEventListener("contextmenu", openMenu);
-      node.removeEventListener("pointerenter", enterHover);
-      node.removeEventListener("pointerleave", leaveHover);
-    };
-  }, [item, reference.key]);
+    },
+    enter: () => setHoveredThread(reference.key),
+    leave: () => { if (hoveredThread.key === reference.key) setHoveredThread(null); },
+  }), [hasItem, reference.key]);
   const [backgroundItems, setBackgroundItems] = React.useState<readonly {
     id: string; kind: string; description: string | null; command?: string; startedAt: string;
   }[]>([]);
@@ -297,13 +284,13 @@ function ThreadCard({ reference, workspace, shelf, pending, change, revive, noti
   const host = hosts.find(entry => entry.serverId === reference.hostId)?.label ?? item.name;
   const action = snoozed ? "Wake" : settled ? "Restore" : "Settle";
   const flyoutMode = Platform.OS === "web" && !view.layout.compact;
-  const flyoutFitsRight = !flyoutMode || menuPosition.left + 444 <= window.innerWidth;
+  const flyoutFitsRight = menuPosition.left + 444 <= viewportSize().width;
   const openSheet = (next: "snooze" | "custom" | "labels" | "rename" | "archive", top: number) => {
     // Re-hovering the row of the open sheet must not discard what the user typed in it.
     if (next === sheet) return;
     if (next === "rename") setEditValue(item.title ?? item.name);
     if (next === "labels") setEditValue("");
-    if (flyoutMode) setSheetTop(Math.max(8, Math.min(top, window.innerHeight - 300)));
+    if (flyoutMode) setSheetTop(Math.max(8, Math.min(top, viewportSize().height - 300)));
     setSheet(next);
   };
   const clearSheet = () => setSheet(null);

@@ -137,3 +137,39 @@ function mountNavigation() {
     window.removeEventListener("resize", reposition);
   };
 }
+
+/** Top edge of a rendered view in viewport pixels, or 0 off the web. */
+export function elementTop(node: unknown): number {
+  if (Platform.OS !== "web" || !(node instanceof HTMLElement)) return 0;
+  return node.getBoundingClientRect().top;
+}
+
+/** Viewport size in pixels. Off the web it is unbounded, so clamps against it do nothing. */
+export function viewportSize(): { width: number; height: number } {
+  if (Platform.OS !== "web" || typeof window === "undefined") return { width: Infinity, height: Infinity };
+  return { width: window.innerWidth, height: window.innerHeight };
+}
+
+/**
+ * Wires right-click and pointer hover on a rendered view. Pressable hover does not cover the action
+ * buttons layered on a card, so the card listens on its own element. Returns a cleanup, or nothing
+ * off the web.
+ */
+export function onCardPointer(node: unknown, handlers: {
+  contextMenu: (position: { x: number; y: number }) => void; enter: () => void; leave: () => void;
+}): (() => void) | undefined {
+  if (Platform.OS !== "web" || !(node instanceof HTMLElement)) return;
+  const contextMenu = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    handlers.contextMenu({ x: event.clientX, y: event.clientY });
+  };
+  node.addEventListener("contextmenu", contextMenu);
+  node.addEventListener("pointerenter", handlers.enter);
+  node.addEventListener("pointerleave", handlers.leave);
+  return () => {
+    node.removeEventListener("contextmenu", contextMenu);
+    node.removeEventListener("pointerenter", handlers.enter);
+    node.removeEventListener("pointerleave", handlers.leave);
+  };
+}
