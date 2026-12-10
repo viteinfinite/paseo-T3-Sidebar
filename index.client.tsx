@@ -53,6 +53,8 @@ function parseSnoozeDuration(input: string): number | null {
   return Math.round(amount * factor);
 }
 type Change = (reference: AgentRef, settled: boolean, title: string) => void;
+/** Clears settled and snoozed state so a chat returns to the inbox. */
+type Revive = (reference: AgentRef) => Promise<void>;
 
 const hoveredThread = { key: null as string | null, listeners: new Set<(key: string | null) => void>() };
 
@@ -184,8 +186,26 @@ function SubagentCell({ reference, workspace, view, title, provider, activity, w
   </Pressable>;
 }
 
-function ThreadRow({ reference, shelf, pending, change, notify, view }: {
-  reference: AgentRef; shelf: Shelf; pending: boolean; change: Change; notify: (message: string) => void; view: Props;
+/**
+ * Brings a settled or snoozed chat back to the inbox when the user starts a new draft in it. Only the
+ * empty-to-non-empty transition counts, so a draft that was already there when the chat was settled
+ * does not undo the settle.
+ */
+function DraftReviver({ reference, revive }: { reference: AgentRef; revive: Revive }) {
+  const composers = useComposers({ agentId: reference.id });
+  const hasDraft = (composers.find(entry => entry.context === "agent")?.prompt.trim() ?? "") !== "";
+  const hadDraft = React.useRef<boolean | null>(null);
+  React.useEffect(() => {
+    const before = hadDraft.current;
+    hadDraft.current = hasDraft;
+    if (before === false && hasDraft) void revive(reference);
+  }, [hasDraft, reference, revive]);
+  return null;
+}
+
+function ThreadRow({ reference, shelf, pending, change, revive, notify, view }: {
+  reference: AgentRef; shelf: Shelf; pending: boolean; change: Change; revive: Revive;
+  notify: (message: string) => void; view: Props;
 }) {
   const agent = useAgent(reference);
   if (!agent) return null;
@@ -193,15 +213,15 @@ function ThreadRow({ reference, shelf, pending, change, notify, view }: {
   const done = agent.status === "idle" && agent.attentionReason === "finished";
   const snoozeStored = agent.metadata?.[snoozedUntilKey];
   return <ThreadCard reference={reference} workspace={agent.workspace} shelf={shelf} pending={pending}
-    change={change} notify={notify} view={view} title={agent.title || "Untitled thread"} provider={agent.provider}
+    change={change} revive={revive} notify={notify} view={view} title={agent.title || "Untitled thread"} provider={agent.provider}
     activity={agent.lastActivityAt} failed={failed} done={done} attention={agent.requiresAttention && !done}
     snoozedUntil={typeof snoozeStored === "string" ? snoozeStored : null}
     backgroundCount={agent.backgroundWork?.count ?? 0} />;
 }
 
-function ThreadCard({ reference, workspace, shelf, pending, change, notify, view, title, provider, activity,
+function ThreadCard({ reference, workspace, shelf, pending, change, revive, notify, view, title, provider, activity,
   failed, done, attention, snoozedUntil, backgroundCount }: {
-  reference: AgentRef; workspace: WorkspaceRef; shelf: Shelf; pending: boolean; change: Change;
+  reference: AgentRef; workspace: WorkspaceRef; shelf: Shelf; pending: boolean; change: Change; revive: Revive;
   notify: (message: string) => void; view: Props;
   title: string; provider: string; activity: string; failed: boolean; done: boolean; attention: boolean;
   snoozedUntil: string | null; backgroundCount: number;
@@ -234,7 +254,6 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
       (agent.parentAgent?.key === reference.key ||
         agent.labels?.["paseo.parent-agent-id"] === reference.id),
   });
-  const composers = useComposers({ agentId: reference.id });
   const paseo = usePaseo();
   React.useEffect(() => {
     const node = cardRef.current;
@@ -263,13 +282,6 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
       node.removeEventListener("pointerleave", leaveHover);
     };
   }, [item, reference.key]);
-  React.useEffect(() => {
-    if (shelf !== "settled" && shelf !== "snoozed") return;
-    const composer = composers.find(entry => entry.context === "agent");
-    if (composer && composer.prompt.trim() !== "") {
-      void paseo.agents.ref(reference).setMetadata({ [settledKey]: null, [settledAtKey]: null, [snoozedUntilKey]: null });
-    }
-  }, [composers, shelf, reference, paseo]);
   const [backgroundItems, setBackgroundItems] = React.useState<readonly {
     id: string; kind: string; description: string | null; command?: string; startedAt: string;
   }[]>([]);
@@ -427,6 +439,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
   const sheetNode = sheet === "snooze" ? snoozeSheet : sheet === "custom" ? customSheet
     : sheet === "labels" ? labelsSheet : sheet === "rename" ? renameSheet : archiveSheet;
   return <>
+  {compactRow && <DraftReviver reference={reference} revive={revive} />}
   <View ref={cardRef} style={[s.card, { backgroundColor: selected || hover ? colors.surface2 : colors.surface0 }]}>
     <Pressable accessibilityRole="button" accessibilityLabel={[title, project, provider, status].join(", ")}
       accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(reference)}
@@ -622,20 +635,38 @@ function Inbox(view: Props) {
     const timer = setInterval(() => setSnoozeTick(value => value + 1), 30000);
     return () => clearInterval(timer);
   }, []);
-  const revivedAgents = useAgents({
-    where: (agent) => !agent.background &&
-      (agent.metadata?.[settledKey] === true || typeof agent.metadata?.[snoozedUntilKey] === "string") &&
-      agent.status === "running" &&
-      Date.now() - Date.parse(agent.lastActivityAt ?? "") < 60000,
-  });
-  React.useEffect(() => {
-    for (const reference of revivedAgents) {
-      void paseo.agents.ref(reference).setMetadata({ [settledKey]: null, [settledAtKey]: null, [snoozedUntilKey]: null });
-    }
-  }, [revivedAgents, paseo]);
   const [error, setError] = React.useState("");
   const [pending, setPending] = React.useState<ReadonlyMap<string, boolean>>(new Map());
   const locks = React.useRef(new Set<string>());
+  // The single path that un-settles or wakes a chat on its own. Shares the settle lock so it cannot race
+  // a settle in flight, and reports failures instead of retrying on every update.
+  const revive: Revive = React.useCallback(async (reference) => {
+    if (locks.current.has(reference.key)) return;
+    locks.current.add(reference.key);
+    try {
+      await paseo.agents.ref(reference).setMetadata({ [settledKey]: null, [settledAtKey]: null, [snoozedUntilKey]: null });
+    } catch (cause) {
+      setError("Could not return a chat to the inbox. " + (cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      locks.current.delete(reference.key);
+    }
+  }, [paseo]);
+  // A settled or snoozed chat comes back when a new turn starts, meaning it was seen idle and is now running.
+  // A chat settled while still running stays settled until its turn ends and another one begins.
+  const parked = useAgents({
+    where: agent => !agent.background &&
+      (agent.metadata?.[settledKey] === true || typeof agent.metadata?.[snoozedUntilKey] === "string"),
+    groupBy: agent => agent.status === "running" || agent.status === "initializing" ? "running" : "idle",
+  });
+  const idleParked = React.useRef<ReadonlySet<string> | null>(null);
+  React.useEffect(() => {
+    const previous = idleParked.current;
+    idleParked.current = new Set(parked.find(group => group.key === "idle")?.items.map(ref => ref.key) ?? []);
+    if (!previous) return;
+    for (const reference of parked.find(group => group.key === "running")?.items ?? []) {
+      if (previous.has(reference.key)) void revive(reference);
+    }
+  }, [parked, revive]);
   const query = search.trim().toLowerCase();
   const projectQuery = projectSearch.trim().toLowerCase();
   const projects = useProjects({ orderBy: "displayName" });
@@ -748,7 +779,8 @@ function Inbox(view: Props) {
   const settledCount = settledChats.length;
   const snoozedCount = shelves.find(group => group.key === "snoozed")?.items.length ?? 0;
   const renderChat = (reference: AgentRef, shelf: Shelf) =>
-    <ThreadRow key={reference.key} reference={reference} shelf={shelf} pending={pending.has(reference.key)} change={change} notify={setError} view={view} />;
+    <ThreadRow key={reference.key} reference={reference} shelf={shelf} pending={pending.has(reference.key)}
+      change={change} revive={revive} notify={setError} view={view} />;
   const rows = (shelf: "inbox" | "working" | "snoozed") => shelves.find(group => group.key === shelf)?.items.map(reference =>
     renderChat(reference, shelf));
   const inboxGroups = shelves
