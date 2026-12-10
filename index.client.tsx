@@ -4,6 +4,7 @@ import {
   useAgent, useAgents, useComposers, useHosts, usePaseo, useProject, useProjects, useWorkspace, useWorkspaces,
   type AgentRef, type PluginClientContext, type PluginSidebarViewProps, type ProjectRef, type WorkspaceRef,
 } from "@getpaseo/plugin/client";
+import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import { Icon, copyText } from "@getpaseo/plugin/client/ui";
 import { dockNavigation, openAddProject, openNewChat, closeSidebar, navigateHistory } from "./client/web";
 import { projectBadgeColors } from "./client/project-color";
@@ -208,7 +209,9 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
   const [snoozeBusy, setSnoozeBusy] = React.useState(false);
   const [subagentsOpen, setSubagentsOpen] = React.useState(false);
   const subagents = useAgents({
-    where: (agent) => agent.status !== "closed" &&
+    // Only agents in the parent's own workspace count as subagents; a thread started in another
+    // project keeps its own top-level cell.
+    where: (agent) => agent.status !== "closed" && agent.workspace.key === workspace.key &&
       (agent.parentAgent?.key === reference.key ||
         agent.labels?.["paseo.parent-agent-id"] === reference.id),
   });
@@ -674,12 +677,28 @@ function Inbox(view: Props) {
     const until = typeof stored === "string" ? Date.parse(stored) : Number.NaN;
     return Number.isFinite(until) && until > Date.now();
   };
+  const listed = (agent: PluginAgentSnapshot) => !agent.background
+    && (!query || (agent.title || "Untitled thread").toLowerCase().includes(query))
+    && (isSettled(agent.ref.key, agent.metadata?.[settledKey]) ||
+      (projectByWorkspace.has(agent.workspace.key) &&
+        (!selectedProject || projectByWorkspace.get(agent.workspace.key) === selectedProject.key)));
+  const listedByWorkspace = useAgents({ where: listed, groupBy: agent => agent.workspace.key });
+  const listedWorkspace = React.useMemo(() => {
+    const lookup = new Map<string, string>();
+    for (const group of listedByWorkspace) {
+      for (const ref of group.items) { lookup.set(ref.key, group.key); lookup.set(ref.id, group.key); }
+    }
+    return lookup;
+  }, [listedByWorkspace]);
+  // A subagent shown under its parent's Bot chip is not listed again in the shelves. Same rule as the
+  // chip: the parent must be listed and in the same workspace.
+  const underParent = (agent: PluginAgentSnapshot) => {
+    if (agent.status === "closed") return false;
+    const parent = agent.parentAgent?.key ?? agent.labels?.["paseo.parent-agent-id"] ?? "";
+    return listedWorkspace.get(parent) === agent.workspace.key;
+  };
   const shelves = useAgents({
-    where: agent => !agent.background
-      && (!query || (agent.title || "Untitled thread").toLowerCase().includes(query))
-      && (isSettled(agent.ref.key, agent.metadata?.[settledKey]) ||
-        (projectByWorkspace.has(agent.workspace.key) &&
-          (!selectedProject || projectByWorkspace.get(agent.workspace.key) === selectedProject.key))),
+    where: agent => listed(agent) && !underParent(agent),
     orderBy: (left, right) => {
       const pinOrder = Number(pinnedKeys.has(right.workspace.key)) - Number(pinnedKeys.has(left.workspace.key));
       return pinOrder || right.createdAt.localeCompare(left.createdAt);
