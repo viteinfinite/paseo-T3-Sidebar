@@ -13,6 +13,8 @@ import { paseoLogo } from "./client/paseo-logo";
 import { providerIcons } from "./client/provider-icons";
 
 const settledKey = "thread-inbox.settled";
+/** ISO time the chat was settled; orders the Settled list. */
+const settledAtKey = "thread-inbox.settledAt";
 const snoozedUntilKey = "thread-inbox.snoozedUntil";
 type Props = PluginSidebarViewProps;
 type Colors = Props["theme"]["colors"];
@@ -265,7 +267,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
     if (shelf !== "settled" && shelf !== "snoozed") return;
     const composer = composers.find(entry => entry.context === "agent");
     if (composer && composer.prompt.trim() !== "") {
-      void paseo.agents.ref(reference).setMetadata({ [settledKey]: null, [snoozedUntilKey]: null });
+      void paseo.agents.ref(reference).setMetadata({ [settledKey]: null, [settledAtKey]: null, [snoozedUntilKey]: null });
     }
   }, [composers, shelf, reference, paseo]);
   const [backgroundItems, setBackgroundItems] = React.useState<readonly {
@@ -564,35 +566,6 @@ function ProjectChoice({ project, selected, colors, pick }: {
   </Pressable>;
 }
 
-function SettledProject({ project, chats, renderChat, colors, searching }: {
-  project: ProjectRef;
-  chats: readonly AgentRef[];
-  renderChat: (reference: AgentRef) => React.ReactNode;
-  colors: Colors;
-  searching: boolean;
-}) {
-  const item = useProject(project);
-  const [expanded, setExpanded] = React.useState<boolean | null>(null);
-  const open = expanded ?? chats.length > 0;
-  if (!item) return null;
-  return <View>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
-      accessibilityLabel={item.displayName + ", " + chats.length + " settled chats"}
-      onPress={() => setExpanded(!open)} style={s.projectRow}>
-      <Icon name="Folder" size={14} color={colors.foregroundMuted} />
-      <Text numberOfLines={1} style={[s.projectLabel, { color: colors.foreground }]}>{item.displayName}</Text>
-      <Text style={[s.small, { color: colors.foregroundMuted }]}>{chats.length}</Text>
-      <Icon name={open ? "ChevronDown" : "ChevronRight"} size={12} color={colors.foregroundMuted} />
-    </Pressable>
-    {open && <View style={s.settledProjectChats}>
-      {chats.length > 0 ? chats.map(renderChat) :
-        <Text style={[s.message, { color: colors.foregroundMuted }]}>
-          {searching ? "No matching settled chats" : "No settled chats yet"}
-        </Text>}
-    </View>}
-  </View>;
-}
-
 function ShelfButton({ label, count, open, toggle, view }: {
   label: string; count: number; open: boolean; toggle: () => void; view: Props;
 }) {
@@ -657,7 +630,7 @@ function Inbox(view: Props) {
   });
   React.useEffect(() => {
     for (const reference of revivedAgents) {
-      void paseo.agents.ref(reference).setMetadata({ [settledKey]: null, [snoozedUntilKey]: null });
+      void paseo.agents.ref(reference).setMetadata({ [settledKey]: null, [settledAtKey]: null, [snoozedUntilKey]: null });
     }
   }, [revivedAgents, paseo]);
   const [error, setError] = React.useState("");
@@ -705,16 +678,28 @@ function Inbox(view: Props) {
     const parent = agent.parentAgent?.key ?? agent.labels?.["paseo.parent-agent-id"] ?? "";
     return listedWorkspace.get(parent) === agent.workspace.key;
   };
+  // Chats settled before settledAt existed fall back to their last activity; a settle still in flight counts as now.
+  const settledTime = (agent: PluginAgentSnapshot) => {
+    const stored = agent.metadata?.[settledAtKey];
+    if (typeof stored === "string" && Number.isFinite(Date.parse(stored))) return Date.parse(stored);
+    if (pending.get(agent.ref.key) === true) return Date.now();
+    return Date.parse(agent.lastActivityAt) || 0;
+  };
   const shelves = useAgents({
     where: agent => listed(agent) && !underParent(agent),
     orderBy: (left, right) => {
+      const leftSettled = isSettled(left.ref.key, left.metadata?.[settledKey]);
+      const rightSettled = isSettled(right.ref.key, right.metadata?.[settledKey]);
+      if (leftSettled !== rightSettled) return Number(leftSettled) - Number(rightSettled);
+      // Settled chats: most recently settled first, ignoring pins and projects.
+      if (leftSettled) return settledTime(right) - settledTime(left);
       const pinOrder = Number(pinnedKeys.has(right.workspace.key)) - Number(pinnedKeys.has(left.workspace.key));
       return pinOrder || right.createdAt.localeCompare(left.createdAt);
     },
     groupBy: agent => {
       if (isSnoozed(agent.metadata?.[snoozedUntilKey])) return "snoozed";
       if (isSettled(agent.ref.key, agent.metadata?.[settledKey])) {
-        return "settled:" + (projectByWorkspace.get(agent.workspace.key) ?? "");
+        return "settled";
       }
       if (agent.attentionReason !== "error" && (agent.status === "running" || agent.status === "initializing")) return "working";
       return "inbox:" + (projectByWorkspace.get(agent.workspace.key) ?? "");
@@ -742,7 +727,9 @@ function Inbox(view: Props) {
     setPending(previous => new Map(previous).set(agent.key, settled));
     setError("");
     try {
-      await paseo.agents.ref(agent).setMetadata({ [settledKey]: settled || null });
+      await paseo.agents.ref(agent).setMetadata({
+        [settledKey]: settled || null, [settledAtKey]: settled ? new Date().toISOString() : null,
+      });
     } catch (cause) {
       setError("Could not " + (settled ? "settle " : "restore ") + title + ". " +
         (cause instanceof Error ? cause.message : String(cause)));
@@ -757,13 +744,9 @@ function Inbox(view: Props) {
   };
 
   const workingCount = shelves.find(group => group.key === "working")?.items.length ?? 0;
-  const settledGroups = shelves.filter(group => group.key.startsWith("settled:"));
-  const settledCount = settledGroups.reduce((total, group) => total + group.items.length, 0);
+  const settledChats = shelves.find(group => group.key === "settled")?.items ?? [];
+  const settledCount = settledChats.length;
   const snoozedCount = shelves.find(group => group.key === "snoozed")?.items.length ?? 0;
-  const chatsByProject = new Map(settledGroups.map(group => [group.key.slice("settled:".length), group.items]));
-  const projectKeys = new Set(projects.map(project => project.key));
-  const otherSettledChats = settledGroups.flatMap(group =>
-    projectKeys.has(group.key.slice("settled:".length)) ? [] : group.items);
   const renderChat = (reference: AgentRef, shelf: Shelf) =>
     <ThreadRow key={reference.key} reference={reference} shelf={shelf} pending={pending.has(reference.key)} change={change} notify={setError} view={view} />;
   const rows = (shelf: "inbox" | "working" | "snoozed") => shelves.find(group => group.key === shelf)?.items.map(reference =>
@@ -793,12 +776,10 @@ function Inbox(view: Props) {
     compactSections.push(<ShelfButton key="settled" label="Settled" count={settledCount} open={settledOpen}
       toggle={() => setSettledOpen(open => !open)} view={view} />);
     if (settledOpen) compactSections.push(<View key="settled-body">
-      {projects.map(project => <SettledProject key={project.key} project={project}
-        chats={chatsByProject.get(project.key) ?? []} colors={colors} searching={query !== ""}
-        renderChat={reference => renderChat(reference, "settled")} />)}
-      {otherSettledChats.map(reference => renderChat(reference, "settled"))}
-      {projects.length === 0 && settledCount === 0 &&
-        <Text style={[s.message, { color: colors.foregroundMuted }]}>No projects yet</Text>}
+      {settledChats.map(reference => renderChat(reference, "settled"))}
+      {settledCount === 0 && <Text style={[s.message, { color: colors.foregroundMuted }]}>
+        {query ? "No matching settled chats" : "No settled chats yet"}
+      </Text>}
     </View>);
     if (snoozedCount > 0) {
       compactSticky.push(compactSections.length);
@@ -905,12 +886,10 @@ function Inbox(view: Props) {
       </>}
       <ShelfButton label="Settled" count={settledCount} open={settledOpen} toggle={() => setSettledOpen(open => !open)} view={view} />
       {settledOpen && <ScrollView style={s.drawer} contentContainerStyle={s.list} keyboardShouldPersistTaps="handled">
-        {projects.map(project => <SettledProject key={project.key} project={project}
-          chats={chatsByProject.get(project.key) ?? []} colors={colors} searching={query !== ""}
-          renderChat={reference => renderChat(reference, "settled")} />)}
-        {otherSettledChats.map(reference => renderChat(reference, "settled"))}
-        {projects.length === 0 && settledCount === 0 &&
-          <Text style={[s.message, { color: colors.foregroundMuted }]}>No projects yet</Text>}
+        {settledChats.map(reference => renderChat(reference, "settled"))}
+        {settledCount === 0 && <Text style={[s.message, { color: colors.foregroundMuted }]}>
+          {query ? "No matching settled chats" : "No settled chats yet"}
+        </Text>}
       </ScrollView>}
       {snoozedCount > 0 && <>
         <ShelfButton label="Snoozed" count={snoozedCount} open={snoozedOpen} toggle={() => setSnoozedOpen(open => !open)} view={view} />
@@ -941,7 +920,6 @@ const s = StyleSheet.create({
   projectPicker: { marginHorizontal: 4, maxHeight: "55%", borderRadius: 6, borderWidth: StyleSheet.hairlineWidth },
   projectSearch: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8, gap: 4, borderBottomWidth: 1 },
   projectRow: { minHeight: 32, flexDirection: "row", gap: 8, alignItems: "center", paddingHorizontal: 8, borderRadius: 4 },
-  settledProjectChats: { paddingLeft: 12 },
   projectLabel: { flex: 1, fontSize: 13, fontWeight: "500" },
   list: { paddingHorizontal: 6, paddingVertical: 4 },
   card: { marginHorizontal: 4, marginVertical: 1, borderRadius: 6 },
