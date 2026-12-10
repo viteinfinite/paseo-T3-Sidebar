@@ -121,6 +121,22 @@ function MenuDivider({ colors }: { colors: Colors }) {
   return <View style={[s.menuDivider, { backgroundColor: colors.border }]} />;
 }
 
+/** A count chip on a thread card that folds the subagent list open; takes the project badge tint on hover. */
+function FoldChip({ icon, count, label, open, toggle, colors, tint, chevron = false }: {
+  icon: string; count: number; label: string; open: boolean; toggle: () => void; colors: Colors;
+  tint: { background: string; foreground: string }; chevron?: boolean;
+}) {
+  const [hover, setHover] = React.useState(false);
+  const muted = hover ? tint.foreground : colors.foregroundMuted;
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open }}
+    onPress={toggle} onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
+    style={[s.chip, { backgroundColor: hover ? tint.background : colors.surface2 }]}>
+    <Icon name={icon} size={10} color={muted} />
+    <Text style={{ fontSize: 10, fontWeight: "600", color: hover ? tint.foreground : colors.foreground }}>{count}</Text>
+    {chevron && <Icon name={open ? "ChevronUp" : "ChevronDown"} size={10} color={muted} />}
+  </Pressable>;
+}
+
 function SubagentRow({ reference, view }: { reference: AgentRef; view: Props }) {
   const agent = useAgent(reference);
   if (!agent) return null;
@@ -208,6 +224,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
   const [pinBusy, setPinBusy] = React.useState(false);
   const [snoozeBusy, setSnoozeBusy] = React.useState(false);
   const [subagentsOpen, setSubagentsOpen] = React.useState(false);
+  const [actionHover, setActionHover] = React.useState(false);
   const subagents = useAgents({
     // Only agents in the parent's own workspace count as subagents; a thread started in another
     // project keeps its own top-level cell.
@@ -444,23 +461,12 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
           <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>
             {card ? host : item.branch ? "\u2442  " + item.branch : item.name}
           </Text>
-          {subagents.length > 0 && <Pressable accessibilityRole="button"
-            accessibilityLabel={subagents.length + " subagents"}
-            accessibilityState={{ expanded: subagentsOpen }}
-            onPress={() => setSubagentsOpen(open => !open)}
-            style={[s.chip, { backgroundColor: colors.surface2 }]}>
-            <Icon name="Bot" size={10} color={colors.foregroundMuted} />
-            <Text style={{ fontSize: 10, fontWeight: "600", color: colors.foreground }}>{subagents.length}</Text>
-            <Icon name={subagentsOpen ? "ChevronUp" : "ChevronDown"} size={10} color={colors.foregroundMuted} />
-          </Pressable>}
-          {backgroundCount > 0 && <Pressable accessibilityRole="button"
-            accessibilityLabel={backgroundCount + " background tasks"}
-            accessibilityState={{ expanded: subagentsOpen }}
-            onPress={() => setSubagentsOpen(open => !open)}
-            style={[s.chip, { backgroundColor: colors.surface2 }]}>
-            <Icon name="Activity" size={10} color={colors.foregroundMuted} />
-            <Text style={{ fontSize: 10, fontWeight: "600", color: colors.foreground }}>{backgroundCount}</Text>
-          </Pressable>}
+          {subagents.length > 0 && <FoldChip icon="Bot" count={subagents.length} chevron
+            label={subagents.length + " subagents"} open={subagentsOpen}
+            toggle={() => setSubagentsOpen(open => !open)} colors={colors} tint={badge} />}
+          {backgroundCount > 0 && <FoldChip icon="Activity" count={backgroundCount}
+            label={backgroundCount + " background tasks"} open={subagentsOpen}
+            toggle={() => setSubagentsOpen(open => !open)} colors={colors} tint={badge} />}
           <View accessibilityRole="image" accessibilityLabel={provider}>
             <Icon icon={brand ?? "Bot"} size={15} color={colors.foregroundMuted} />
           </View>
@@ -513,8 +519,10 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
           }
           finally { setSnoozeBusy(false); }
         }}
+        onHoverIn={() => setActionHover(true)} onHoverOut={() => setActionHover(false)}
         style={[s.action, { opacity: pending || snoozeBusy ? 0.45 : 1 }]}>
-        <Icon name={snoozed ? "AlarmClock" : settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
+        <Icon name={snoozed ? "AlarmClock" : settled ? "Undo2" : "Check"} size={14}
+          color={!actionHover ? colors.foregroundMuted : snoozed || settled ? colors.foreground : colors.statusSuccess} />
       </Pressable>
     </>}
   </View>
