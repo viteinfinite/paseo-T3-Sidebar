@@ -121,19 +121,47 @@ function MenuDivider({ colors }: { colors: Colors }) {
 }
 
 function SubagentRow({ reference, view }: { reference: AgentRef; view: Props }) {
-  const { colors } = view.theme;
   const agent = useAgent(reference);
   if (!agent) return null;
-  const running = agent.attentionReason !== "error" && (agent.status === "running" || agent.status === "initializing");
-  const failed = agent.status === "error" || agent.attentionReason === "error";
-  const done = agent.status === "idle" && agent.attentionReason === "finished";
-  const label = running ? "Working" : failed ? "Failed" : done ? "Done" : "";
-  return <Pressable accessibilityRole="button"
-    accessibilityLabel={(agent.title || "Subagent") + (label ? ", " + label : "")}
-    onPress={() => view.navigation.openAgent(reference)} style={s.subagentRow}>
-    <Icon name="Bot" size={12} color={colors.foregroundMuted} />
-    <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foreground }]}>{agent.title || "Subagent"}</Text>
-    {label !== "" && <Text style={[s.small, { color: failed ? colors.statusDanger : running ? colors.accent : colors.statusSuccess }]}>{label}</Text>}
+  return <SubagentCell reference={reference} workspace={agent.workspace} view={view}
+    title={agent.title || "Subagent"} provider={agent.provider} activity={agent.lastActivityAt}
+    working={agent.attentionReason !== "error" && (agent.status === "running" || agent.status === "initializing")}
+    failed={agent.status === "error" || agent.attentionReason === "error"}
+    done={agent.status === "idle" && agent.attentionReason === "finished"}
+    attention={agent.requiresAttention} />;
+}
+
+/** A compact, indented cell for one child agent in the unfolded subagent list. */
+function SubagentCell({ reference, workspace, view, title, provider, activity, working, failed, done, attention }: {
+  reference: AgentRef; workspace: WorkspaceRef; view: Props; title: string; provider: string; activity: string;
+  working: boolean; failed: boolean; done: boolean; attention: boolean;
+}) {
+  const { colors } = view.theme;
+  const item = useWorkspace(workspace);
+  const [hover, setHover] = React.useState(false);
+  const selected = view.active.agent?.key === reference.key;
+  const brand = providerIcons[provider === "claude-code" ? "claude" : provider];
+  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(activity)) / 60000));
+  const age = !Number.isFinite(minutes) ? "" : minutes < 1 ? "now" : minutes < 60 ? minutes + "m" :
+    minutes < 1440 ? Math.floor(minutes / 60) + "h" : Math.floor(minutes / 1440) + "d";
+  const status = failed ? "Failed" : working ? "Working" : done ? "Done" : attention ? "Needs attention" : age;
+  return <Pressable accessibilityRole="button" accessibilityLabel={[title, provider, status].join(", ")}
+    accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(reference)}
+    onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
+    style={[s.subagentRow, { backgroundColor: selected || hover ? colors.surface2 : "transparent" }]}>
+    <Text numberOfLines={1} style={[s.subagentTitle, s.grow,
+      { color: colors.foreground, fontWeight: selected || done ? "600" : "400" }]}>{title}</Text>
+    <View accessibilityRole="image" accessibilityLabel={provider}>
+      <Icon icon={brand ?? "Bot"} size={13} color={colors.foregroundMuted} />
+    </View>
+    {failed ? <Icon name="CircleX" size={14} color={colors.statusDanger} /> :
+      working ? <WorkingTime since={item?.status === "running" ? item.statusEnteredAt : null} /> :
+      done ? <View style={s.status}>
+        <Icon name="CircleCheck" size={14} color={colors.statusSuccess} />
+        <Text style={[s.statusLabel, { color: colors.statusSuccess }]}>Done</Text>
+      </View> :
+      attention ? <Icon name="CircleDot" size={12} color={colors.accent} /> :
+      <Text style={[s.small, { color: colors.foregroundMuted }]}>{age}</Text>}
   </Pressable>;
 }
 
@@ -376,7 +404,8 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
   </>;
   const sheetNode = sheet === "snooze" ? snoozeSheet : sheet === "custom" ? customSheet
     : sheet === "labels" ? labelsSheet : sheet === "rename" ? renameSheet : archiveSheet;
-  return <View ref={cardRef} style={[s.card, { backgroundColor: selected || hover ? colors.surface2 : colors.surface0 }]}>
+  return <>
+  <View ref={cardRef} style={[s.card, { backgroundColor: selected || hover ? colors.surface2 : colors.surface0 }]}>
     <Pressable accessibilityRole="button" accessibilityLabel={[title, project, provider, status].join(", ")}
       accessibilityState={{ selected }} onPress={() => view.navigation.openAgent(reference)}
       onLongPress={() => { if (Platform.OS !== "web") { setMenuError(""); setSheet(null); setMenuOpen(true); } }}
@@ -419,6 +448,7 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
             style={[s.chip, { backgroundColor: colors.surface2 }]}>
             <Icon name="Bot" size={10} color={colors.foregroundMuted} />
             <Text style={{ fontSize: 10, fontWeight: "600", color: colors.foreground }}>{subagents.length}</Text>
+            <Icon name={subagentsOpen ? "ChevronUp" : "ChevronDown"} size={10} color={colors.foregroundMuted} />
           </Pressable>}
           {backgroundCount > 0 && <Pressable accessibilityRole="button"
             accessibilityLabel={backgroundCount + " background tasks"}
@@ -434,29 +464,6 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
         </View>
       </>}
     </Pressable>
-    {subagentsOpen && (subagents.length > 0 || backgroundCount > 0) && <View style={s.subagents}>
-      {subagents.map(child => <SubagentRow key={child.key} reference={child} view={view} />)}
-      {backgroundItems.map(task => <Pressable key={task.id} accessibilityRole="button"
-        accessibilityLabel={(task.description ?? task.command ?? task.kind) + ", running"}
-        onPress={() => view.navigation.openAgent(reference)} style={s.subagentRow}>
-        <Icon name={task.command ? "Terminal" : "Activity"} size={12} color={colors.foregroundMuted} />
-        <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>
-          {task.description ?? task.command ?? task.kind}
-        </Text>
-        <Text style={[s.small, { color: colors.foregroundMuted }]}>
-          {Math.max(0, Math.floor((Date.now() - Date.parse(task.startedAt)) / 60000)) + "m"}
-        </Text>
-      </Pressable>)}
-      {backgroundCount > 0 && backgroundItems.length === 0 && <Pressable accessibilityRole="button"
-        accessibilityLabel={backgroundCount + " background tasks, open thread"}
-        onPress={() => view.navigation.openAgent(reference)} style={s.subagentRow}>
-        <Icon name="Activity" size={12} color={colors.foregroundMuted} />
-        <Text style={[s.small, s.grow, { color: colors.foregroundMuted }]}>
-          {backgroundCount} background task{backgroundCount === 1 ? "" : "s"} running
-        </Text>
-        <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
-      </Pressable>}
-    </View>}
     <Modal transparent visible={menuOpen} animationType="fade" onRequestClose={closeMenu}>
       <View style={s.menuBackdrop}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close chat menu" onPress={closeMenu} style={s.menuDismiss} />
@@ -507,7 +514,31 @@ function ThreadCard({ reference, workspace, shelf, pending, change, notify, view
         <Icon name={snoozed ? "AlarmClock" : settled ? "Undo2" : "Check"} size={14} color={colors.foregroundMuted} />
       </Pressable>
     </>}
-  </View>;
+  </View>
+    {subagentsOpen && (subagents.length > 0 || backgroundCount > 0) && <View style={s.subagents}>
+      {subagents.map(child => <SubagentRow key={child.key} reference={child} view={view} />)}
+      {backgroundItems.map(task => <Pressable key={task.id} accessibilityRole="button"
+        accessibilityLabel={(task.description ?? task.command ?? task.kind) + ", running"}
+        onPress={() => view.navigation.openAgent(reference)} style={s.subagentRow}>
+        <Icon name={task.command ? "Terminal" : "Activity"} size={12} color={colors.foregroundMuted} />
+        <Text numberOfLines={1} style={[s.small, s.grow, { color: colors.foregroundMuted }]}>
+          {task.description ?? task.command ?? task.kind}
+        </Text>
+        <Text style={[s.small, { color: colors.foregroundMuted }]}>
+          {Math.max(0, Math.floor((Date.now() - Date.parse(task.startedAt)) / 60000)) + "m"}
+        </Text>
+      </Pressable>)}
+      {backgroundCount > 0 && backgroundItems.length === 0 && <Pressable accessibilityRole="button"
+        accessibilityLabel={backgroundCount + " background tasks, open thread"}
+        onPress={() => view.navigation.openAgent(reference)} style={s.subagentRow}>
+        <Icon name="Activity" size={12} color={colors.foregroundMuted} />
+        <Text style={[s.small, s.grow, { color: colors.foregroundMuted }]}>
+          {backgroundCount} background task{backgroundCount === 1 ? "" : "s"} running
+        </Text>
+        <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
+      </Pressable>}
+    </View>}
+  </>;
 }
 
 function ProjectChoice({ project, selected, colors, pick }: {
@@ -896,8 +927,10 @@ const s = StyleSheet.create({
   action: { position: "absolute", right: 2, top: 2, width: 30, height: 30, alignItems: "center", justifyContent: "center" },
   actionPin: { right: 32 },
   chip: { flexDirection: "row", alignItems: "center", gap: 3, borderRadius: 999, paddingHorizontal: 5, minHeight: 16 },
-  subagents: { paddingLeft: 24, paddingVertical: 2 },
-  subagentRow: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 26, paddingHorizontal: 8, borderRadius: 6 },
+  subagents: { paddingLeft: 22, paddingRight: 4, paddingVertical: 2 },
+  subagentRow: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 26, paddingHorizontal: 10,
+    paddingVertical: 4, marginVertical: 1, borderRadius: 6 },
+  subagentTitle: { fontSize: 12, lineHeight: 18 },
   toggle: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14 },
   label: { fontSize: 12, fontWeight: "500" },
   drawer: { flexGrow: 0, maxHeight: "40%" },
