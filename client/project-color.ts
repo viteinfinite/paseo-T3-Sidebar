@@ -35,5 +35,5 @@ export function projectBadgeColors(name: string): { background: string; foregrou
   const foreground = contrastWhite >= minContrast ? "#ffffff"
     : contrastBlack >= minContrast ? "#000000"
     : contrastWhite >= contrastBlack ? "#ffffff" : "#000000";
-  return { background: `hsl(${hue}, 55%, 42%)`, foreground };
+  return { background: `hsl(${hue}, ${Math.round(saturation * 100)}%, ${Math.round(lightness * 100)}%)`, foreground };
 }
